@@ -37,7 +37,12 @@ type Storage struct {
 func NewStorage(cfg Config) (*Storage, error) {
 	awscfg := aws.Config{
 		Credentials: credentials.NewStaticCredentialsProvider(cfg.AccessKeyID, cfg.SecretAccessKey, ""),
-		Region:      *aws.String(cfg.Region),
+		Region:      cfg.Region,
+		// S3 compatible services (DigitalOcean Spaces, older MinIO...) reject the checksums
+		// the SDK adds to every request since 2025 when its configuration is loaded with
+		// config.LoadDefaultConfig: only send them when the operation requires them.
+		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
+		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
 	}
 	var uploaderopts []func(uploader *manager.Uploader)
 	client := s3.NewFromConfig(awscfg, func(o *s3.Options) {
@@ -47,6 +52,7 @@ func NewStorage(cfg Config) (*Storage, error) {
 		if cfg.CustomHTTPClient != nil {
 			o.HTTPClient = cfg.CustomHTTPClient
 		}
+		o.UsePathStyle = cfg.UsePathStyle
 	})
 
 	if cfg.UploadConcurrency != nil {
@@ -68,6 +74,9 @@ type Config struct {
 	SecretAccessKey string
 
 	UploadConcurrency *int64
+	// UsePathStyle addresses the bucket in the path (endpoint/bucket/key) instead of the host
+	// (bucket.endpoint/key), as some S3 compatible services such as MinIO require.
+	UsePathStyle bool
 
 	CustomHTTPClient CustomAPIHTTPClient
 }
@@ -85,11 +94,11 @@ func (s *Storage) Save(ctx context.Context, content io.Reader, path string) erro
 	if contenttype == "" {
 		// second, detect content type from first 512 bytes of content
 		data := make([]byte, 512)
-		n, err := content.Read(data)
-		if err != nil {
-			return err
+		n, err := io.ReadFull(content, data)
+		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+			return errors.WithStack(err)
 		}
-		contenttype = http.DetectContentType(data)
+		contenttype = http.DetectContentType(data[:n])
 		input.Body = io.MultiReader(bytes.NewReader(data[:n]), content)
 	}
 	if contenttype != "" {
@@ -114,8 +123,8 @@ func (s *Storage) Stat(ctx context.Context, path string) (*gostorages.Stat, erro
 	}
 
 	return &gostorages.Stat{
-		ModifiedTime: *out.LastModified,
-		Size:         out.ContentLength,
+		ModifiedTime: aws.ToTime(out.LastModified),
+		Size:         aws.ToInt64(out.ContentLength),
 	}, nil
 }
 
@@ -162,7 +171,7 @@ func (s *Storage) OpenWithStat(ctx context.Context, path string) (io.ReadCloser,
 	}
 
 	return out.Body, &gostorages.Stat{
-		ModifiedTime: *out.LastModified,
-		Size:         out.ContentLength,
+		ModifiedTime: aws.ToTime(out.LastModified),
+		Size:         aws.ToInt64(out.ContentLength),
 	}, nil
 }
