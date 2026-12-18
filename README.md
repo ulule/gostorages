@@ -76,6 +76,20 @@ storage.Save(ctx, strings.NewReader("(>_<)"), "test")
 storage.Delete(ctx, "test")
 ```
 
+S3 compatible services (DigitalOcean Spaces, MinIO...) are supported with `Endpoint`,
+and `UsePathStyle` for the services that need the bucket in the path:
+
+```go
+storage, _ := s3.NewStorage(s3.Config{
+    AccessKeyID:     accessKeyID,
+    SecretAccessKey: secretAccessKey,
+    Region:          "us-east-1",
+    Bucket:          bucket,
+    Endpoint:        "http://localhost:9000",
+    UsePathStyle:    true,
+})
+```
+
 Roadmap
 =======
 
